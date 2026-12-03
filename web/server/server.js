@@ -545,7 +545,12 @@ async function maybeSendImpactEmail(impact) {
     // SMS rides the same trigger/cooldown as email but is independent of
     // it — an SMS-gateway outage never blocks email, and vice versa.
     if (hasPhones) {
-        smsGateway.sendImpactSms(notifyConfig.phones, impact, lastGpsCoord)
+        // Mark the position as stale if GPS hasn't reported a fix recently,
+        // so the SMS says "last known" instead of presenting it as current.
+        const gpsForSms = lastGpsCoord
+            ? { ...lastGpsCoord, stale: !(lastGpsFixAt && (Date.now() - lastGpsFixAt) < SENSOR_TIMEOUT_MS) }
+            : null;
+        smsGateway.sendImpactSms(notifyConfig.phones, impact, gpsForSms)
             .catch(e => console.error('[sms] sendImpactSms error:', e.message));
     }
 }

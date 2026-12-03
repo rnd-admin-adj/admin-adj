@@ -86,7 +86,31 @@ function parseIstTimestamp(ts) {
 // Each frame carries exactly one phone number and one message — for a
 // sensor with multiple configured numbers, sendImpactSms() writes one
 // frame per number (see below).
-function buildEventFrame(phone, impact) {
+const SMS_MAX_LEN = 160; // one GSM 7-bit SMS
+
+// GPS part of the SMS: the coordinates, followed by a tappable Google Maps
+// link in brackets, e.g.
+//   ;GPS=28.58485,77.31575 (https://maps.google.com/?q=28.58485,77.31575)
+// Labelled "GPS=" for a current fix, "LastGPS=" when the fix has dropped
+// (gpsCoord.stale) and this is only the last known position, "GPS=NoFix"
+// when there's no position at all. 5 decimals ≈ 1 m. To stay within one SMS
+// it falls back to a link without "https://", then to coordinates only.
+function gpsText(gpsCoord, base) {
+    const lat = Number(gpsCoord?.lat), lng = Number(gpsCoord?.lng);
+    if (!gpsCoord || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return ';GPS=NoFix';
+    }
+    const label = gpsCoord.stale ? 'LastGPS' : 'GPS';
+    const coords = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    const options = [
+        `;${label}=${coords} (https://maps.google.com/?q=${coords})`,
+        `;${label}=${coords} (maps.google.com/?q=${coords})`,
+        `;${label}=${coords}`,
+    ];
+    return options.find(o => base.length + o.length <= SMS_MAX_LEN) || options[options.length - 1];
+}
+
+function buildEventFrame(phone, impact, gpsCoord) {
     try {
         const peakG = Number(impact.peak_g ?? impact.gForce ?? 0) || 0;
         const x = Number(impact.x ?? 0) || 0, y = Number(impact.y ?? 0) || 0, z = Number(impact.z ?? 0) || 0;
@@ -94,9 +118,11 @@ function buildEventFrame(phone, impact) {
         // actual severity/P-class — matched exactly, not using our real
         // computed pClass, so the message text is otherwise byte-for-byte
         // identical to uabams_gsm_event_server.py's output.
-        const message =
+        const base =
             `UABAMS HIGH-G P1;Sensor=${impact.sensor};Peak=${peakG.toFixed(2)}g;` +
-            `X=${x.toFixed(2)},Y=${y.toFixed(2)},Z=${z.toFixed(2)};Time=${impact.timestamp}`;
+            // Milliseconds dropped from the time to leave room for the GPS part.
+            `X=${x.toFixed(2)},Y=${y.toFixed(2)},Z=${z.toFixed(2)};Time=${String(impact.timestamp || '').replace(/\.\d+$/, '')}`;
+        const message = base + gpsText(gpsCoord, base);
         return Buffer.from(`<EVENT>\r\nPhone=${phone}\r\n${message}\r\n</EVENT>\r\n`, 'ascii');
     } catch (e) {
         // Matches buildPacket()'s contract — degrade to null on any
@@ -252,7 +278,7 @@ async function sendImpactSms(phones, impact, gpsCoord) {
             console.warn(`[sms] Skipping invalid phone value: ${JSON.stringify(phone)}`);
             continue;
         }
-        const frame = buildEventFrame(phone, impact);
+        const frame = buildEventFrame(phone, impact, gpsCoord);
         if (!frame) {
             lastTrigger = { at: new Date().toISOString(), sensor: impact.sensor, ok: false, reason: 'payload build failed' };
             continue;

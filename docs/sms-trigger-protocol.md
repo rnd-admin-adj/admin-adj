@@ -66,7 +66,7 @@ each frame maps to exactly one SMS send on the board's side.
 
 **Message format**, built by `buildEventFrame(phone, impact)` in `smsGateway.js`:
 ```
-UABAMS HIGH-G P1;Sensor=<sensor>;Peak=<peakG>g;X=<x>,Y=<y>,Z=<z>;Time=<timestamp>
+UABAMS HIGH-G P1;Sensor=<sensor>;Peak=<peakG>g;X=<x>,Y=<y>,Z=<z>;Time=<timestamp>;<gps>
 ```
 - `P1` is a **literal string, always**, matching the reference script exactly — it is not the
   impact's actual computed P-class (`P1`/`P2`/`P3`); every message says `P1` regardless of
@@ -76,12 +76,21 @@ UABAMS HIGH-G P1;Sensor=<sensor>;Peak=<peakG>g;X=<x>,Y=<y>,Z=<z>;Time=<timestamp
 - `peakG` — peak acceleration in g, 2 decimal places
 - `x`/`y`/`z` — raw axis readings at the time of the impact, 2 decimal places
 - `timestamp` — IST wall-clock string, as recorded for the impact
+- `gps` — train position at the time of the impact: the coordinates (5 decimals, about 1 m),
+  then a tappable Google Maps link in brackets. One of:
+  - `GPS=<lat>,<lng> (https://maps.google.com/?q=<lat>,<lng>)` — current fix
+  - `LastGPS=<lat>,<lng> (https://maps.google.com/?q=<lat>,<lng>)` — no fix for more than 10 s; this is the last known position
+  - `GPS=NoFix` — no position available
+  - to stay within one SMS, the link drops `https://` if needed, and as a last resort only the coordinates are sent
+- `timestamp` is sent without milliseconds, to leave room for the GPS part
+
+The whole message always fits in one SMS (160 characters max; the fallbacks above guarantee it).
 
 Example (full bytes, including the CRLFs), for one configured number:
 ```
 <EVENT>\r\n
 Phone=+919876543210\r\n
-UABAMS HIGH-G P1;Sensor=right;Peak=8.42g;X=0.50,Y=1.20,Z=1.90;Time=2026-10-30T11:15:00.000\r\n
+UABAMS HIGH-G P1;Sensor=right;Peak=8.42g;X=0.50,Y=1.20,Z=1.90;Time=2026-10-30T11:15:00;GPS=28.58485,77.31575 (https://maps.google.com/?q=28.58485,77.31575)\r\n
 </EVENT>\r\n
 ```
 With two numbers configured, the board receives two such frames back-to-back, one per number.
