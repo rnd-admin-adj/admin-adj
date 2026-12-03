@@ -170,7 +170,24 @@
                                 </div>
                             </div>
                                 <div id="notifEmailHistoryList" class="notif-email-history-list"></div>
-                        
+
+                            <!-- Phone list manager (SMS via GSM board) -->
+                            <div class="notif-form-row">
+                                <label>Recipient phone numbers (SMS)</label>
+                                <div class="notif-email-list" id="notifPhoneList">
+                                    <!-- tags rendered by JS -->
+                                </div>
+                                <div class="notif-email-add">
+                                    <input type="tel" id="notifPhoneInput" list="phoneHistory" placeholder="Enter phone number, e.g. +919876543210">
+                                    <datalist id="phoneHistory"></datalist>
+                                    <button id="notifPhoneAddBtn" class="notif-add-btn">Add</button>
+                                </div>
+                                <div style="font-size:0.7rem;color:#94a3b8;margin-top:0.3rem;">
+                                    <i class="fas fa-info-circle"></i> Digits only, optional leading +. Numbers are sent to the GSM board straight away.
+                                </div>
+                            </div>
+                                <div id="notifPhoneHistoryList" class="notif-email-history-list"></div>
+
                             <!-- Severity -->
                             <div class="notif-form-row">
                                 <label>Minimum severity</label>
