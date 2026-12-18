@@ -77,15 +77,12 @@ function parseIstTimestamp(ts) {
 
 // ── ASCII event frame (current default) ────────────────────────────────────
 // Based on uabams_gsm_event_server.py's send_gsm_event(): a human-readable
-// message wrapped in <EVENT>/</EVENT> markers, CRLF-terminated. Extended
-// with one line the reference script didn't have — Phone=<number> — naming
-// the SMS destination for this frame. The GSM module's own number
-// (whatever SIM is installed) is only the sending identity; it can dial
-// any destination via AT+CMGS, so the board needs this line to know who to
-// actually text instead of relying on a number fixed in its own firmware.
-// Each frame carries exactly one phone number and one message — for a
-// sensor with multiple configured numbers, sendImpactSms() writes one
-// frame per number (see below).
+// message wrapped in <EVENT>/</EVENT> markers, CRLF-terminated. The frame
+// carries ONLY the impact details — the board sends that line verbatim as
+// the SMS body. Who to text is not in this frame: the board gets its
+// recipient numbers separately, via <PHONE> frames (see sendPhoneNumbers()),
+// whenever a number is entered in the dashboard and on every reconnect.
+// One frame per impact, regardless of how many numbers are configured.
 const SMS_MAX_LEN = 160; // one GSM 7-bit SMS
 
 // GPS part of the SMS: the coordinates, followed by a tappable Google Maps
@@ -110,20 +107,23 @@ function gpsText(gpsCoord, base) {
     return options.find(o => base.length + o.length <= SMS_MAX_LEN) || options[options.length - 1];
 }
 
-function buildEventFrame(phone, impact, gpsCoord) {
+// The SMS text itself (no frame markers), e.g.
+//   UABAMS HIGH-G P1;Sensor=pivot;Peak=6.30g;X=..,Y=..,Z=..;Time=..;GPS=..
+function buildSmsText(impact, gpsCoord) {
+    const peakG = Number(impact.peak_g ?? impact.gForce ?? 0) || 0;
+    const x = Number(impact.x ?? 0) || 0, y = Number(impact.y ?? 0) || 0, z = Number(impact.z ?? 0) || 0;
+    // Reference script hardcodes the literal "P1" here regardless of
+    // actual severity/P-class — kept to match uabams_gsm_event_server.py.
+    const base =
+        `UABAMS HIGH-G P1;Sensor=${impact.sensor};Peak=${peakG.toFixed(2)}g;` +
+        // Milliseconds dropped from the time to leave room for the GPS part.
+        `X=${x.toFixed(2)},Y=${y.toFixed(2)},Z=${z.toFixed(2)};Time=${String(impact.timestamp || '').replace(/\.\d+$/, '')}`;
+    return base + gpsText(gpsCoord, base);
+}
+
+function buildEventFrame(impact, gpsCoord) {
     try {
-        const peakG = Number(impact.peak_g ?? impact.gForce ?? 0) || 0;
-        const x = Number(impact.x ?? 0) || 0, y = Number(impact.y ?? 0) || 0, z = Number(impact.z ?? 0) || 0;
-        // Reference script hardcodes the literal "P1" here regardless of
-        // actual severity/P-class — matched exactly, not using our real
-        // computed pClass, so the message text is otherwise byte-for-byte
-        // identical to uabams_gsm_event_server.py's output.
-        const base =
-            `UABAMS HIGH-G P1;Sensor=${impact.sensor};Peak=${peakG.toFixed(2)}g;` +
-            // Milliseconds dropped from the time to leave room for the GPS part.
-            `X=${x.toFixed(2)},Y=${y.toFixed(2)},Z=${z.toFixed(2)};Time=${String(impact.timestamp || '').replace(/\.\d+$/, '')}`;
-        const message = base + gpsText(gpsCoord, base);
-        return Buffer.from(`<EVENT>\r\nPhone=${phone}\r\n${message}\r\n</EVENT>\r\n`, 'ascii');
+        return Buffer.from(`<EVENT>\r\n${buildSmsText(impact, gpsCoord)}\r\n</EVENT>\r\n`, 'ascii');
     } catch (e) {
         // Matches buildPacket()'s contract — degrade to null on any
         // unexpected input rather than let sendImpactSms() throw.
@@ -229,16 +229,15 @@ function getStatus() {
 // lastTrigger with the outcome. Shared by both wire formats below — the
 // only difference between them is how many times this gets called and
 // what's in the payload.
-function writeToBoard(payload, sensor, phoneLabel) {
+function writeToBoard(payload, sensor, detail) {
     return new Promise(resolve => {
         boardSocket.write(payload, (err) => {
             if (err) {
-                console.error(`[sms] SMS send FAILED for ${sensor} → ${phoneLabel}: ${err.message}`);
+                console.error(`[sms] SMS send FAILED for ${sensor} impact: ${err.message}`);
                 lastTrigger = { at: new Date().toISOString(), sensor, ok: false, reason: err.message };
             } else {
-                // The one line to grep/watch for — explicitly names which
-                // number the dashboard-configured alert was sent to.
-                console.log(`[sms] SMS sent to ${phoneLabel} for ${sensor} impact (${SMS_WIRE_FORMAT} format, ${payload.length} bytes)`);
+                // The one line to grep/watch for on every impact.
+                console.log(`[sms] SMS sent for ${sensor} impact: ${detail}`);
                 lastTrigger = { at: new Date().toISOString(), sensor, ok: true, reason: null };
             }
             resolve();
@@ -267,24 +266,18 @@ async function sendImpactSms(phones, impact, gpsCoord) {
             lastTrigger = { at: new Date().toISOString(), sensor: impact.sensor, ok: false, reason: 'payload build failed' };
             return;
         }
-        await writeToBoard(payload, impact.sensor, phones.join(', '));
+        await writeToBoard(payload, impact.sensor, `binary packet to ${phones.join(', ')}`);
         return;
     }
 
-    // ASCII format: one frame per phone number, each naming its own
-    // destination via the Phone= line — see buildEventFrame().
-    for (const phone of phones) {
-        if (typeof phone !== 'string' || !PHONE_RE.test(phone)) {
-            console.warn(`[sms] Skipping invalid phone value: ${JSON.stringify(phone)}`);
-            continue;
-        }
-        const frame = buildEventFrame(phone, impact, gpsCoord);
-        if (!frame) {
-            lastTrigger = { at: new Date().toISOString(), sensor: impact.sensor, ok: false, reason: 'payload build failed' };
-            continue;
-        }
-        await writeToBoard(frame, impact.sensor, phone);
+    // ASCII format: one frame per impact, impact details only. The board
+    // already has the recipient number(s) from <PHONE> frames.
+    const frame = buildEventFrame(impact, gpsCoord);
+    if (!frame) {
+        lastTrigger = { at: new Date().toISOString(), sensor: impact.sensor, ok: false, reason: 'payload build failed' };
+        return;
     }
+    await writeToBoard(frame, impact.sensor, buildSmsText(impact, gpsCoord));
 }
 
 // ── Phone-number push ───────────────────────────────────────────────────────
@@ -325,6 +318,6 @@ async function sendPhoneNumbers(phones) {
 }
 
 module.exports = {
-    sendImpactSms, sendPhoneNumbers, buildPhoneFrame, buildPacket, buildEventFrame, crc16Ccitt,
+    sendImpactSms, sendPhoneNumbers, buildPhoneFrame, buildPacket, buildEventFrame, buildSmsText, crc16Ccitt,
     setBoardSocket, clearBoardSocket, getStatus,
 };

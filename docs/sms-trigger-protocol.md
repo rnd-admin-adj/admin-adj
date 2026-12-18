@@ -45,26 +45,22 @@ Everything in **Transport** below applies to both formats; only the payload diff
 
 ```
 <EVENT>\r\n
-Phone=<number>\r\n
 <one-line message>\r\n
 </EVENT>\r\n
 ```
 
-Based on `uabams_gsm_event_server.py`'s `send_gsm_event()`, extended with one line the
-reference script didn't have: `Phone=<number>`, naming the SMS destination for this frame.
-The GSM module's own number (whatever SIM is installed) is only the *sending* identity — it
-can dial any destination via `AT+CMGS`, so the board needs this line to know who to actually
-text, rather than relying on a number fixed in its own firmware. The board reads the `Phone=`
-line for the destination, then sends the remaining line **verbatim as the SMS body**.
-Firmware needs to: recognize `<EVENT>`, read the `Phone=` line and strip the prefix to get the
-destination, read the next line as the literal SMS body, recognize `</EVENT>`.
+Based on `uabams_gsm_event_server.py`'s `send_gsm_event()`. The frame carries **only the impact
+details**: the board sends the message line **verbatim as the SMS body**. Firmware needs to:
+recognize `<EVENT>`, read the next line as the literal SMS body, recognize `</EVENT>`.
 
-**One frame per phone number.** The dashboard can have multiple numbers configured (Alert
-Settings). Rather than pack them into one frame, `sendImpactSms()` writes one complete
-`<EVENT>...</EVENT>` frame per number — same message, different `Phone=` line each time — so
-each frame maps to exactly one SMS send on the board's side.
+**Who to text is not in this frame.** The board gets its recipient numbers separately, via
+`<PHONE>\r\n<number>\r\n</PHONE>\r\n` frames. One is sent whenever a number is entered in the
+dashboard's Alert Settings, and every saved number is re-sent each time the board connects. The
+board sends each `<EVENT>` message to all the numbers it has stored.
 
-**Message format**, built by `buildEventFrame(phone, impact)` in `smsGateway.js`:
+**One frame per impact**, however many numbers are configured.
+
+**Message format**, built by `buildSmsText(impact, gpsCoord)` in `smsGateway.js`:
 ```
 UABAMS HIGH-G P1;Sensor=<sensor>;Peak=<peakG>g;X=<x>,Y=<y>,Z=<z>;Time=<timestamp>;<gps>
 ```
@@ -86,14 +82,12 @@ UABAMS HIGH-G P1;Sensor=<sensor>;Peak=<peakG>g;X=<x>,Y=<y>,Z=<z>;Time=<timestamp
 
 The whole message always fits in one SMS (160 characters max; the fallbacks above guarantee it).
 
-Example (full bytes, including the CRLFs), for one configured number:
+Example (full bytes, including the CRLFs):
 ```
 <EVENT>\r\n
-Phone=+919876543210\r\n
 UABAMS HIGH-G P1;Sensor=right;Peak=8.42g;X=0.50,Y=1.20,Z=1.90;Time=2026-10-30T11:15:00;GPS=28.58485,77.31575 (https://maps.google.com/?q=28.58485,77.31575)\r\n
 </EVENT>\r\n
 ```
-With two numbers configured, the board receives two such frames back-to-back, one per number.
 
 **Testing:** `node web/server/scripts/mock-sms-board.js` decodes this format by default —
 connects to the server as a TCP client (same as the real board), prints the exact SMS body

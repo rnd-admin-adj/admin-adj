@@ -904,6 +904,11 @@ app.post('/api/notify-emails', async (req, res) => {
         // Push any newly entered phone number(s) to the GSM board right away.
         const prevPhones = new Set(notifyConfig.phones || []);
         const addedPhones = newCfg.phones.filter(p => !prevPhones.has(p));
+        const removedPhones = [...prevPhones].filter(p => !newCfg.phones.includes(p));
+        if (addedPhones.length || removedPhones.length) {
+            console.log(`[sms] Phone number changed to: ${newCfg.phones.length ? newCfg.phones.join(', ') : '(none)'}` +
+                (removedPhones.length ? `  (was: ${[...prevPhones].join(', ') || '(none)'})` : ''));
+        }
         if (addedPhones.length) {
             smsGateway.sendPhoneNumbers(addedPhones)
                 .catch(e => console.error('[sms] sendPhoneNumbers error:', e.message));
